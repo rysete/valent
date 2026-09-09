@@ -1221,6 +1221,7 @@ valent_lan_channel_service_identify (ValentChannelService *service,
           "192.168.1.255",
           "192.168.43.255",
           "192.168.49.255",
+          "192.168.49.1",
           "192.168.50.255",
           "172.20.10.15", /* iOS Personal Hotspot broadcast fallback */
         };

@@ -1647,11 +1647,13 @@ get_channel_score (ValentChannel *channel)
           g_object_get (channel, "host", &host, NULL);
           if (host != NULL)
             {
-              /* Tailscale IPs start with 100. (Carrier-grade NAT / Mesh) */
-              if (g_str_has_prefix (host, "100."))
+              /* Wi-Fi Direct / P2P links (192.168.49.x) have absolute highest priority */
+              if (g_str_has_prefix (host, "192.168.49."))
+                return -10;
+              else if (g_str_has_prefix (host, "100."))
                 return 10; /* Tailscale Mesh VPN */
               else
-                return 0;  /* Local Direct LAN Wi-Fi (highest priority) */
+                return 0;  /* Local Direct LAN Wi-Fi */
             }
         }
       return 5;

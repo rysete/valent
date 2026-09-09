@@ -26,6 +26,29 @@ valent_lan_connection_accept_certificate_cb (GTlsConnection       *connection,
   return TRUE;
 }
 
+static GTlsCertificate *
+valent_lan_find_device_certificate (const char *peer_common_name)
+{
+  g_autofree char *path = NULL;
+  GTlsCertificate *cert = NULL;
+
+  path = g_build_filename (g_get_user_config_dir (), PACKAGE_NAME,
+                           "device", peer_common_name,
+                           "certificate.pem",
+                           NULL);
+  cert = g_tls_certificate_new_from_file (path, NULL);
+  if (cert != NULL)
+    return cert;
+
+  g_clear_pointer (&path, g_free);
+  path = g_build_filename (g_get_user_config_dir (), PACKAGE_NAME,
+                           "application", "plugin", "libvalent-device",
+                           "device", peer_common_name,
+                           "certificate.pem",
+                           NULL);
+  return g_tls_certificate_new_from_file (path, NULL);
+}
+
 /**
  * valent_lan_connection_handshake:
  * @connection: a `GSocketConnection`
@@ -137,6 +160,7 @@ valent_lan_connection_handshake (GSocketConnection  *connection,
       return NULL;
     }
 
+
   /* If @trusted is not provided, try to find a certificate in a device
    * config directory. If neither are found, the certificate is verified
    * as self-signed before being accepted per the trust-on-first-use policy.
@@ -149,13 +173,7 @@ valent_lan_connection_handshake (GSocketConnection  *connection,
     }
   else
     {
-      g_autofree char *trusted_path = NULL;
-
-      trusted_path = g_build_filename (g_get_user_config_dir(), PACKAGE_NAME,
-                                       "device", peer_common_name,
-                                       "certificate.pem",
-                                       NULL);
-      ca_certificate = g_tls_certificate_new_from_file (trusted_path, NULL);
+      ca_certificate = valent_lan_find_device_certificate (peer_common_name);
       if (ca_certificate == NULL)
         ca_certificate = g_object_ref (peer_certificate);
     }
@@ -230,13 +248,7 @@ g_tls_connection_handshake_cb (GTlsConnection *connection,
     }
   else
     {
-      g_autofree char *trusted_path = NULL;
-
-      trusted_path = g_build_filename (g_get_user_config_dir(), PACKAGE_NAME,
-                                       "device", peer_common_name,
-                                       "certificate.pem",
-                                       NULL);
-      ca_certificate = g_tls_certificate_new_from_file (trusted_path, NULL);
+      ca_certificate = valent_lan_find_device_certificate (peer_common_name);
       if (ca_certificate == NULL)
         ca_certificate = g_object_ref (peer_certificate);
     }

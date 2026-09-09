@@ -16,6 +16,7 @@ struct _ValentP2PPlugin
   ValentDevicePlugin parent_instance;
 
   char              *p2p_ip;
+  char              *p2p_ssid;
   uint16_t           p2p_port;
   gboolean           link_active;
   gboolean           link_requested;
@@ -31,10 +32,63 @@ typedef enum {
 
 static GParamSpec *properties[PROP_PORT + 1] = { NULL, };
 
+static gboolean
+on_p2p_refresh_timeout (gpointer user_data)
+{
+  ValentDeviceManager *manager = valent_device_manager_get_default ();
+  if (manager != NULL)
+    valent_device_manager_refresh (manager);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+valent_p2p_connect_ap (const char *ssid,
+                       const char *passphrase)
+{
+  g_autoptr (GSubprocess) proc = NULL;
+  g_autoptr (GError) error = NULL;
+  const char *argv[] = {
+    "bash", "-c",
+    "if ! nmcli -t -f GENERAL.CONNECTION dev show wlan0 2>/dev/null | grep -q \"^GENERAL.CONNECTION:$0\"; then "
+    "nmcli dev wifi connect \"$0\" password \"$1\" && "
+    "nmcli connection modify \"$0\" ipv4.never-default yes ipv6.never-default yes connection.autoconnect no 2>/dev/null || true; "
+    "fi",
+    ssid, passphrase, NULL
+  };
+
+  g_message ("Connecting to Wi-Fi Direct SSID \"%s\"...", ssid);
+  proc = g_subprocess_newv (argv, G_SUBPROCESS_FLAGS_NONE, &error);
+  if (proc == NULL)
+    g_warning ("Failed to spawn nmcli connect: %s", error->message);
+  else
+    {
+      g_timeout_add_seconds (3, on_p2p_refresh_timeout, NULL);
+      g_timeout_add_seconds (6, on_p2p_refresh_timeout, NULL);
+    }
+}
+
+static void
+valent_p2p_disconnect_ap (const char *ssid)
+{
+  g_autoptr (GSubprocess) proc = NULL;
+  g_autoptr (GError) error = NULL;
+  const char *argv[] = {
+    "nmcli", "connection", "down", ssid, NULL
+  };
+
+  proc = g_subprocess_newv (argv, G_SUBPROCESS_FLAGS_NONE, &error);
+}
+
 static void
 valent_p2p_plugin_clear_endpoint (ValentP2PPlugin *self)
 {
   g_assert (VALENT_IS_P2P_PLUGIN (self));
+
+  if (self->p2p_ssid != NULL)
+    {
+      valent_p2p_disconnect_ap (self->p2p_ssid);
+      g_clear_pointer (&self->p2p_ssid, g_free);
+    }
 
   if (self->link_active)
     {
@@ -84,6 +138,8 @@ handle_p2p_response (ValentP2PPlugin *self,
                      JsonNode        *packet)
 {
   const char *ip = NULL;
+  const char *ssid = NULL;
+  const char *passphrase = NULL;
   int64_t port = 0;
 
   g_assert (VALENT_IS_P2P_PLUGIN (self));
@@ -102,9 +158,23 @@ handle_p2p_response (ValentP2PPlugin *self,
     }
 
   valent_p2p_plugin_set_endpoint (self, ip, (uint16_t)port);
-  g_debug ("%s(): Wi-Fi Direct P2P link established at %s",
-           G_STRFUNC,
-           self->p2p_ip);
+
+  valent_packet_get_string (packet, "ssid", &ssid);
+  valent_packet_get_string (packet, "passphrase", &passphrase);
+
+  g_message ("%s(): Wi-Fi Direct P2P link ready: IP=%s, SSID=%s",
+             G_STRFUNC,
+             self->p2p_ip,
+             ssid ? ssid : "unknown");
+
+  if (ssid != NULL && passphrase != NULL && *ssid != '\0' && *passphrase != '\0')
+    {
+      if (g_strcmp0 (self->p2p_ssid, ssid) != 0)
+        {
+          g_set_str (&self->p2p_ssid, ssid);
+          valent_p2p_connect_ap (ssid, passphrase);
+        }
+    }
 }
 
 static void
