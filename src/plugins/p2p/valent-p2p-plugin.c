@@ -20,6 +20,7 @@ struct _ValentP2PPlugin
   uint16_t           p2p_port;
   gboolean           link_active;
   gboolean           link_requested;
+  guint              find_retry_id;   /* periodic StartFind re-trigger while link is not yet active */
 };
 
 G_DEFINE_FINAL_TYPE (ValentP2PPlugin, valent_p2p_plugin, VALENT_TYPE_DEVICE_PLUGIN)
@@ -32,13 +33,25 @@ typedef enum {
 
 static GParamSpec *properties[PROP_PORT + 1] = { NULL, };
 
-static gboolean
-on_p2p_refresh_timeout (gpointer user_data)
+
+static void
+on_nmcli_connect_done (GObject      *source,
+                       GAsyncResult *result,
+                       gpointer      user_data)
 {
+  g_autoptr (GError) error = NULL;
+
+  if (!g_subprocess_wait_check_finish (G_SUBPROCESS (source), result, &error))
+    {
+      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        g_warning ("nmcli connect failed: %s", error->message);
+      return;
+    }
+
+  /* Connection established — tell the device manager to re-discover peers */
   ValentDeviceManager *manager = valent_device_manager_get_default ();
   if (manager != NULL)
     valent_device_manager_refresh (manager);
-  return G_SOURCE_REMOVE;
 }
 
 static void
@@ -47,24 +60,29 @@ valent_p2p_connect_ap (const char *ssid,
 {
   g_autoptr (GSubprocess) proc = NULL;
   g_autoptr (GError) error = NULL;
+  /* 1. Remove any stale profile for this SSID (avoids "profile exists" errors).
+   * 2. Connect and set the profile as non-default and non-autoconnect so it
+   *    never hijacks routing or reconnects spontaneously. */
   const char *argv[] = {
     "bash", "-c",
-    "if ! nmcli -t -f GENERAL.CONNECTION dev show wlan0 2>/dev/null | grep -q \"^GENERAL.CONNECTION:$0\"; then "
+    "nmcli connection delete \"$0\" 2>/dev/null || true; "
     "nmcli dev wifi connect \"$0\" password \"$1\" && "
-    "nmcli connection modify \"$0\" ipv4.never-default yes ipv6.never-default yes connection.autoconnect no 2>/dev/null || true; "
-    "fi",
+    "nmcli connection modify \"$0\" "
+    "  ipv4.never-default yes ipv6.never-default yes "
+    "  connection.autoconnect no 2>/dev/null || true",
     ssid, passphrase, NULL
   };
 
   g_message ("Connecting to Wi-Fi Direct SSID \"%s\"...", ssid);
   proc = g_subprocess_newv (argv, G_SUBPROCESS_FLAGS_NONE, &error);
   if (proc == NULL)
-    g_warning ("Failed to spawn nmcli connect: %s", error->message);
-  else
     {
-      g_timeout_add_seconds (3, on_p2p_refresh_timeout, NULL);
-      g_timeout_add_seconds (6, on_p2p_refresh_timeout, NULL);
+      g_warning ("Failed to spawn nmcli connect: %s", error->message);
+      return;
     }
+
+  /* Wait for nmcli to finish; only refresh on success — no blind timeouts. */
+  g_subprocess_wait_check_async (proc, NULL, on_nmcli_connect_done, NULL);
 }
 
 static void
@@ -72,17 +90,27 @@ valent_p2p_disconnect_ap (const char *ssid)
 {
   g_autoptr (GSubprocess) proc = NULL;
   g_autoptr (GError) error = NULL;
+  /* Bring the connection down and delete its profile so it doesn't accumulate
+   * across sessions; errors are ignored since the profile may not exist. */
   const char *argv[] = {
-    "nmcli", "connection", "down", ssid, NULL
+    "bash", "-c",
+    "nmcli connection down \"$0\" 2>/dev/null; "
+    "nmcli connection delete \"$0\" 2>/dev/null; true",
+    ssid, NULL
   };
 
   proc = g_subprocess_newv (argv, G_SUBPROCESS_FLAGS_NONE, &error);
+  if (proc == NULL)
+    g_warning ("Failed to spawn nmcli disconnect: %s", error->message);
 }
 
 static void
 valent_p2p_plugin_clear_endpoint (ValentP2PPlugin *self)
 {
   g_assert (VALENT_IS_P2P_PLUGIN (self));
+
+  /* Stop the periodic scan retry — we're tearing down, not waiting for a link */
+  g_clear_handle_id (&self->find_retry_id, g_source_remove);
 
   if (self->p2p_ssid != NULL)
     {
@@ -129,6 +157,8 @@ valent_p2p_plugin_set_endpoint (ValentP2PPlugin *self,
   if (!self->link_active)
     {
       self->link_active = TRUE;
+      /* Link is up — stop the periodic scan retry */
+      g_clear_handle_id (&self->find_retry_id, g_source_remove);
       g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_ACTIVE]);
     }
 }
@@ -314,6 +344,25 @@ valent_p2p_trigger_nm_find (void)
                           NULL);
 }
 
+/* Re-trigger the NM Wi-Fi P2P scan every 90 s while we are waiting for a link.
+ * NM's own StartFind has an internal ~2 min timeout, so re-arming before it
+ * expires keeps hardware beacons alive without any kernel-side gaps. */
+static gboolean
+on_p2p_find_retry (gpointer user_data)
+{
+  ValentP2PPlugin *self = VALENT_P2P_PLUGIN (user_data);
+
+  if (self->link_active)
+    {
+      self->find_retry_id = 0;
+      return G_SOURCE_REMOVE;
+    }
+
+  g_debug ("%s(): re-triggering Wi-Fi P2P StartFind scan", G_STRFUNC);
+  valent_p2p_trigger_nm_find ();
+  return G_SOURCE_CONTINUE;
+}
+
 void
 valent_p2p_plugin_request_link (ValentP2PPlugin *self)
 {
@@ -324,6 +373,11 @@ valent_p2p_plugin_request_link (ValentP2PPlugin *self)
 
   /* Trigger local Wi-Fi Direct hardware probe beacon scan */
   valent_p2p_trigger_nm_find ();
+
+  /* Arm a periodic retry so the hardware stays in discovery mode until the
+   * peer is found — NM's StartFind window expires after ~2 minutes. */
+  if (self->find_retry_id == 0)
+    self->find_retry_id = g_timeout_add_seconds (90, on_p2p_find_retry, self);
 
   valent_packet_init (&builder, "kdeconnect.p2p.request");
   json_builder_set_member_name (builder, "action");
@@ -341,6 +395,9 @@ valent_p2p_plugin_release_link (ValentP2PPlugin *self)
   g_autoptr (JsonNode) packet = NULL;
 
   g_return_if_fail (VALENT_IS_P2P_PLUGIN (self));
+
+  /* Cancel the periodic scan retry before notifying the peer */
+  g_clear_handle_id (&self->find_retry_id, g_source_remove);
 
   valent_packet_init (&builder, "kdeconnect.p2p.request");
   json_builder_set_member_name (builder, "action");
@@ -373,6 +430,7 @@ valent_p2p_plugin_finalize (GObject *object)
 {
   ValentP2PPlugin *self = VALENT_P2P_PLUGIN (object);
 
+  g_clear_handle_id (&self->find_retry_id, g_source_remove);
   g_clear_pointer (&self->p2p_ip, g_free);
 
   G_OBJECT_CLASS (valent_p2p_plugin_parent_class)->finalize (object);
