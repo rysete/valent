@@ -203,15 +203,36 @@ valent_p2p_trigger_nm_find (void)
 {
   g_autoptr (GDBusConnection) system_bus = NULL;
   g_autoptr (GError) error = NULL;
+  g_autoptr (GVariant) res = NULL;
+  const char *dev_path = NULL;
 
   system_bus = g_bus_get_sync (G_BUS_TYPE_SYSTEM, NULL, &error);
   if (system_bus == NULL)
     return;
 
-  /* Call StartFind on NetworkManager Device 41 (p2p-dev-wlan0) */
+  /* Dynamically query NetworkManager for the p2p-dev-wlan0 device path */
+  res = g_dbus_connection_call_sync (system_bus,
+                                     "org.freedesktop.NetworkManager",
+                                     "/org/freedesktop/NetworkManager",
+                                     "org.freedesktop.NetworkManager",
+                                     "GetDeviceByIpIface",
+                                     g_variant_new ("(s)", "p2p-dev-wlan0"),
+                                     G_VARIANT_TYPE ("(o)"),
+                                     G_DBUS_CALL_FLAGS_NONE,
+                                     1000,
+                                     NULL,
+                                     NULL);
+  if (res == NULL)
+    return;
+
+  g_variant_get (res, "(&o)", &dev_path);
+  if (dev_path == NULL || *dev_path == '\0')
+    return;
+
+  /* Trigger probe scan on the active Wi-Fi P2P device */
   g_dbus_connection_call (system_bus,
                           "org.freedesktop.NetworkManager",
-                          "/org/freedesktop/NetworkManager/Devices/41",
+                          dev_path,
                           "org.freedesktop.NetworkManager.Device.WifiP2P",
                           "StartFind",
                           g_variant_new ("(@a{sv})", g_variant_new_array (G_VARIANT_TYPE ("{sv}"), NULL, 0)),
