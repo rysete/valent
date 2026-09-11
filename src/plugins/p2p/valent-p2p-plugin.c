@@ -102,6 +102,11 @@ valent_p2p_connect_ap (const char *ssid,
    *    never hijacks routing or reconnects spontaneously. */
   const char *argv[] = {
     "bash", "-c",
+    "cur=$(nmcli -t -f TYPE,STATE,CONNECTION dev 2>/dev/null | grep '^wifi:connected:' | cut -d: -f3); "
+    "if [ -n \"$cur\" ] && [[ \"$cur\" != DIRECT-* ]]; then "
+    "  echo \"Wi-Fi already connected to '$cur'; preserving station and skipping P2P association.\"; "
+    "  exit 0; "
+    "fi; "
     "nmcli connection delete \"$0\" 2>/dev/null || true; "
     "nmcli dev wifi connect \"$0\" password \"$1\" && "
     "nmcli connection modify \"$0\" "
@@ -683,9 +688,7 @@ valent_p2p_plugin_update_state (ValentDevicePlugin *plugin,
 
   valent_extension_toggle_actions (VALENT_EXTENSION (plugin), available);
 
-  if (available && !self->link_requested)
-    valent_p2p_plugin_request_link (self);
-  else if (!available)
+  if (!available)
     {
       self->link_requested = FALSE;
       valent_p2p_plugin_clear_endpoint (self);
