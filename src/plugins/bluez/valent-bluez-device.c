@@ -102,6 +102,15 @@ on_properties_changed (GDBusConnection *connection,
     {
       g_clear_pointer (&self->uuids, g_strfreev);
       self->uuids = g_variant_dup_strv (uuids, NULL);
+      if (!self->connected && self->paired)
+        valent_bluez_device_connect (self);
+    }
+
+  gboolean services_resolved = FALSE;
+  if (g_variant_lookup (changed, "ServicesResolved", "b", &services_resolved) && services_resolved)
+    {
+      if (!self->connected && self->paired)
+        valent_bluez_device_connect (self);
     }
 }
 

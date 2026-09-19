@@ -176,7 +176,7 @@ on_g_signal (GDBusProxy                *proxy,
   g_assert (VALENT_IS_BLUEZ_CHANNEL_SERVICE (self));
 
   name_owner = g_dbus_proxy_get_name_owner (proxy);
-  if (name_owner != NULL)
+  if (name_owner == NULL)
     return;
 
   if (g_strcmp0 (signal_name, "InterfacesAdded") == 0)
