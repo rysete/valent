@@ -8,6 +8,7 @@
 #include <gtk/gtk.h>
 #endif /* HAVE_GTK4 */
 #include <libportal/portal.h>
+#include <libdex.h>
 #include <valent.h>
 
 
@@ -49,6 +50,9 @@ main (int   argc,
   bindtextdomain (GETTEXT_PACKAGE, LOCALEDIR);
   bind_textdomain_codeset (GETTEXT_PACKAGE, "UTF-8");
   textdomain (GETTEXT_PACKAGE);
+
+  /* Initialize Dex */
+  dex_init ();
 
   /* Initialize Valent */
   valent_debug_init ();
